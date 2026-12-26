@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="idphoto_cache"
+        path="idphoto/" />
+    <cache-path
+        name="convert_cache"
+        path="convert/" />
+    <cache-path
+        name="vault_preview_cache"
+        path="vault_preview/" />
+</paths>
