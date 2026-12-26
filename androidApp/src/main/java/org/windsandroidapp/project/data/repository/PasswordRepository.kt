@@ -36,7 +36,8 @@ class PasswordRepository(
         username: String,
         plaintextPassword: String,
         website: String,
-        plaintextNotes: String?
+        plaintextNotes: String?,
+        folderId: Long? = null
     ): Long {
         val now = System.currentTimeMillis()
         val (pwIv, pwEncrypted) = cryptoManager.encrypt(plaintextPassword)
@@ -56,6 +57,7 @@ class PasswordRepository(
                 website = website,
                 notesEncrypted = notesEncrypted,
                 notesIv = notesIv,
+                folderId = folderId,
                 createdAt = now,
                 updatedAt = now
             )
@@ -87,6 +89,11 @@ class PasswordRepository(
                 updatedAt = System.currentTimeMillis()
             )
         )
+        notifyChanged()
+    }
+
+    fun moveToFolder(id: Long, folderId: Long?) {
+        db.updatePasswordFolder(id, folderId)
         notifyChanged()
     }
 

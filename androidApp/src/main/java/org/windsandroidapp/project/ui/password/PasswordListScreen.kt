@@ -1,5 +1,6 @@
 package org.windsandroidapp.project.ui.password
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -75,6 +76,12 @@ import org.windsandroidapp.project.ShieldApp
 import org.windsandroidapp.project.auth.PinVerificationDialog
 import org.windsandroidapp.project.auth.PinVerificationResult
 import org.windsandroidapp.project.data.db.PasswordEntity
+import org.windsandroidapp.project.data.repository.FolderItem
+import org.windsandroidapp.project.ui.common.DeleteFolderDialog
+import org.windsandroidapp.project.ui.common.FolderBreadcrumbBar
+import org.windsandroidapp.project.ui.common.FolderNameDialog
+import org.windsandroidapp.project.ui.common.FolderRowCard
+import org.windsandroidapp.project.ui.common.MoveToFolderDialog
 import org.windsandroidapp.project.ui.navigation.Routes
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -88,12 +95,25 @@ fun PasswordListScreen(
     viewModel: PasswordViewModel = viewModel()
 ) {
     val passwords by viewModel.passwords.collectAsState()
+    val allFolders by viewModel.allFolders.collectAsState()
+    val visibleFolders by viewModel.visibleFolders.collectAsState()
+    val currentFolderId by viewModel.currentFolderId.collectAsState()
+    val breadcrumbs by viewModel.breadcrumbs.collectAsState()
+    val folderCounts by viewModel.folderCounts.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
     val isSearchActive by viewModel.isSearchActive.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
     var showDeleteDialog by remember { mutableStateOf<PasswordEntity?>(null) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var renameFolderTarget by remember { mutableStateOf<FolderItem?>(null) }
+    var deleteFolderTarget by remember { mutableStateOf<FolderItem?>(null) }
+    var movePasswordTarget by remember { mutableStateOf<PasswordEntity?>(null) }
+
+    BackHandler(enabled = currentFolderId != null && !isSearchActive) {
+        viewModel.navigateUpFolder()
+    }
 
     Scaffold(
         topBar = {
@@ -117,13 +137,20 @@ fun PasswordListScreen(
                 )
             } else {
                 TopAppBar(
-                    title = { Text("密码保险箱") },
+                    title = { Text(breadcrumbs.lastOrNull()?.name ?: "密码保险箱") },
                     navigationIcon = {
-                        IconButton(onClick = { navController.popBackStack() }) {
+                        IconButton(onClick = {
+                            if (!viewModel.navigateUpFolder()) {
+                                navController.popBackStack()
+                            }
+                        }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                         }
                     },
                     actions = {
+                        TextButton(onClick = { showCreateFolderDialog = true }) {
+                            Text("+文件夹")
+                        }
                         IconButton(onClick = { viewModel.setSearchActive(true) }) {
                             Icon(Icons.Filled.Search, contentDescription = "搜索密码")
                         }
@@ -137,54 +164,146 @@ fun PasswordListScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             FloatingActionButton(
-                onClick = { navController.navigate(Routes.passwordEdit()) }
+                onClick = { navController.navigate(Routes.passwordEdit(folderId = currentFolderId)) }
             ) {
                 Icon(Icons.Filled.Add, contentDescription = "新增密码")
             }
         }
     ) { padding ->
-        if (passwords.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = "\uD83D\uDD12",
-                    style = MaterialTheme.typography.displayLarge
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = if (searchQuery.isBlank()) "还没有保存任何密码" else "未找到匹配的密码",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (searchQuery.isBlank()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            FolderBreadcrumbBar(
+                breadcrumbs = breadcrumbs,
+                rootLabel = "全部密码",
+                onNavigateTo = { viewModel.openFolder(it) },
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+            if (visibleFolders.isEmpty() && passwords.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .weight(1f),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Text(
-                        text = "点击右下角 + 添加",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "\uD83D\uDD12",
+                        style = MaterialTheme.typography.displayLarge
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = when {
+                            searchQuery.isNotBlank() -> "未找到匹配的密码"
+                            currentFolderId != null -> "当前文件夹暂无密码"
+                            else -> "还没有保存任何密码"
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (searchQuery.isBlank()) {
+                        Text(
+                            text = "点击右下角 + 添加，或右上角新建文件夹",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                items(passwords, key = { it.id }) { entity ->
-                    PasswordCard(
-                        entity = entity,
-                        onClick = { navController.navigate(Routes.passwordDetail(entity.id)) },
-                        onDelete = { showDeleteDialog = it }
-                    )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(visibleFolders, key = { "folder_${it.id}" }) { folder ->
+                        FolderRowCard(
+                            folder = folder,
+                            itemCount = folderCounts[folder.id] ?: 0,
+                            onClick = { viewModel.openFolder(folder.id) },
+                            onRename = { renameFolderTarget = folder },
+                            onDelete = { deleteFolderTarget = folder },
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                        )
+                    }
+                    items(passwords, key = { "pw_${it.id}" }) { entity ->
+                        PasswordCard(
+                            entity = entity,
+                            onClick = { navController.navigate(Routes.passwordDetail(entity.id)) },
+                            onMove = { movePasswordTarget = it },
+                            onDelete = { showDeleteDialog = it }
+                        )
+                    }
                 }
             }
         }
+    }
+
+    if (showCreateFolderDialog) {
+        FolderNameDialog(
+            title = "新建文件夹",
+            confirmLabel = "创建",
+            onConfirm = { name ->
+                showCreateFolderDialog = false
+                viewModel.createFolder(name) { res ->
+                    scope.launch {
+                        snackbarHostState.showSnackbar(
+                            if (res.isSuccess) "已创建文件夹「$name」" else "创建失败：${res.exceptionOrNull()?.message}"
+                        )
+                    }
+                }
+            },
+            onDismiss = { showCreateFolderDialog = false }
+        )
+    }
+
+    renameFolderTarget?.let { folder ->
+        FolderNameDialog(
+            title = "重命名文件夹",
+            initialName = folder.name,
+            confirmLabel = "保存",
+            onConfirm = { newName ->
+                renameFolderTarget = null
+                viewModel.renameFolder(folder.id, newName) { res ->
+                    scope.launch {
+                        snackbarHostState.showSnackbar(
+                            if (res.isSuccess) "文件夹已重命名" else "重命名失败：${res.exceptionOrNull()?.message}"
+                        )
+                    }
+                }
+            },
+            onDismiss = { renameFolderTarget = null }
+        )
+    }
+
+    deleteFolderTarget?.let { folder ->
+        DeleteFolderDialog(
+            folderName = folder.name,
+            onConfirm = {
+                deleteFolderTarget = null
+                viewModel.deleteFolder(folder.id) {
+                    scope.launch { snackbarHostState.showSnackbar("已删除文件夹，内部密码已移回上一级") }
+                }
+            },
+            onDismiss = { deleteFolderTarget = null }
+        )
+    }
+
+    movePasswordTarget?.let { target ->
+        MoveToFolderDialog(
+            itemTitle = target.title,
+            currentFolderId = target.folderId,
+            allFolders = allFolders,
+            onSelect = { destFolderId ->
+                movePasswordTarget = null
+                viewModel.movePasswordToFolder(target.id, destFolderId) {
+                    scope.launch { snackbarHostState.showSnackbar("已移动「${target.title}」") }
+                }
+            },
+            onDismiss = { movePasswordTarget = null }
+        )
     }
 
     showDeleteDialog?.let { entity ->
@@ -214,6 +333,7 @@ fun PasswordListScreen(
 private fun PasswordCard(
     entity: PasswordEntity,
     onClick: () -> Unit,
+    onMove: (PasswordEntity) -> Unit,
     onDelete: (PasswordEntity) -> Unit
 ) {
     Card(
@@ -257,6 +377,9 @@ private fun PasswordCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            TextButton(onClick = { onMove(entity) }) {
+                Text("移动", style = MaterialTheme.typography.labelMedium)
             }
             IconButton(onClick = { onDelete(entity) }) {
                 Icon(
@@ -593,6 +716,7 @@ private fun DetailFieldCard(
 fun PasswordEditScreen(
     navController: NavHostController,
     passwordId: Long,
+    initialFolderId: Long? = null,
     viewModel: PasswordViewModel = viewModel()
 ) {
     val isEditMode = passwordId > 0L
@@ -642,7 +766,10 @@ fun PasswordEditScreen(
                                     navController.popBackStack()
                                 }
                             } else {
-                                viewModel.createPassword(title, username, password, website, notes) {
+                                viewModel.createPassword(
+                                    title, username, password, website, notes,
+                                    folderId = initialFolderId
+                                ) {
                                     navController.popBackStack()
                                 }
                             }

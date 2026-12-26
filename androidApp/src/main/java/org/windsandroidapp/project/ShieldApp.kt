@@ -20,6 +20,7 @@ import org.windsandroidapp.project.data.db.ShieldDatabase
 import org.windsandroidapp.project.data.encryption.CryptoManager
 import org.windsandroidapp.project.data.encryption.KeyStoreManager
 import org.windsandroidapp.project.data.repository.ConfigRepository
+import org.windsandroidapp.project.data.repository.FolderRepository
 import org.windsandroidapp.project.data.repository.NetworkLogRepository
 import org.windsandroidapp.project.data.repository.NoteRepository
 import org.windsandroidapp.project.data.repository.PasswordRepository
@@ -95,6 +96,9 @@ class AppContainer(private val appContext: Context) {
     @Volatile
     private var _vaultFileRepository: VaultFileRepository? = null
 
+    @Volatile
+    private var _folderRepository: FolderRepository? = null
+
     val database: ShieldDatabase
         get() = _database ?: synchronized(this) {
             _database ?: ShieldDatabase.getInstance(
@@ -144,12 +148,19 @@ class AppContainer(private val appContext: Context) {
             ).also { _vaultFileRepository = it }
         }
 
+    val folderRepository: FolderRepository
+        get() = _folderRepository ?: synchronized(this) {
+            _folderRepository ?: FolderRepository(database, cryptoManager)
+                .also { _folderRepository = it }
+        }
+
     fun notifyAllRepositoriesChanged() {
         _passwordRepository?.notifyChanged()
         _noteRepository?.notifyChanged()
         _networkLogRepository?.notifyChanged()
         _configRepository?.notifyChanged()
         _vaultFileRepository?.notifyChanged()
+        _folderRepository?.notifyChanged()
     }
 }
 

@@ -1,5 +1,6 @@
 package org.windsandroidapp.project.ui.note
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -57,6 +58,12 @@ import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
 import org.windsandroidapp.project.ShieldApp
 import org.windsandroidapp.project.data.db.NoteEntity
+import org.windsandroidapp.project.data.repository.FolderItem
+import org.windsandroidapp.project.ui.common.DeleteFolderDialog
+import org.windsandroidapp.project.ui.common.FolderBreadcrumbBar
+import org.windsandroidapp.project.ui.common.FolderNameDialog
+import org.windsandroidapp.project.ui.common.FolderRowCard
+import org.windsandroidapp.project.ui.common.MoveToFolderDialog
 import org.windsandroidapp.project.ui.navigation.Routes
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -69,6 +76,11 @@ fun NoteListScreen(
     viewModel: NoteViewModel = viewModel()
 ) {
     val notes by viewModel.notes.collectAsState()
+    val allFolders by viewModel.allFolders.collectAsState()
+    val visibleFolders by viewModel.visibleFolders.collectAsState()
+    val currentFolderId by viewModel.currentFolderId.collectAsState()
+    val breadcrumbs by viewModel.breadcrumbs.collectAsState()
+    val folderCounts by viewModel.folderCounts.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
     val isSearchActive by viewModel.isSearchActive.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -76,6 +88,14 @@ fun NoteListScreen(
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
 
     var deleteTarget by remember { mutableStateOf<NoteEntity?>(null) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var renameFolderTarget by remember { mutableStateOf<FolderItem?>(null) }
+    var deleteFolderTarget by remember { mutableStateOf<FolderItem?>(null) }
+    var moveNoteTarget by remember { mutableStateOf<NoteEntity?>(null) }
+
+    BackHandler(enabled = currentFolderId != null && !isSearchActive) {
+        viewModel.navigateUpFolder()
+    }
 
     Scaffold(
         topBar = {
@@ -99,13 +119,20 @@ fun NoteListScreen(
                 )
             } else {
                 TopAppBar(
-                    title = { Text("加密笔记") },
+                    title = { Text(breadcrumbs.lastOrNull()?.name ?: "加密笔记") },
                     navigationIcon = {
-                        IconButton(onClick = { navController.popBackStack() }) {
+                        IconButton(onClick = {
+                            if (!viewModel.navigateUpFolder()) {
+                                navController.popBackStack()
+                            }
+                        }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                         }
                     },
                     actions = {
+                        TextButton(onClick = { showCreateFolderDialog = true }) {
+                            Text("+文件夹")
+                        }
                         IconButton(onClick = { viewModel.setSearchActive(true) }) {
                             Icon(Icons.Filled.Search, contentDescription = "搜索笔记")
                         }
@@ -118,74 +145,168 @@ fun NoteListScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
-            FloatingActionButton(onClick = { navController.navigate(Routes.noteEdit()) }) {
+            FloatingActionButton(onClick = { navController.navigate(Routes.noteEdit(folderId = currentFolderId)) }) {
                 Icon(Icons.Filled.Add, contentDescription = "新增笔记")
             }
         }
     ) { padding ->
-        if (notes.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text("\uD83D\uDCDD", style = MaterialTheme.typography.displayLarge)
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    text = if (searchQuery.isBlank()) "还没有任何笔记" else "未找到匹配的笔记",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                items(notes, key = { it.id }) { note ->
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp)
-                            .clickable { navController.navigate(Routes.noteDetail(note.id)) },
-                        elevation = CardDefaults.cardElevation(1.dp)
-                    ) {
-                        Row(
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            FolderBreadcrumbBar(
+                breadcrumbs = breadcrumbs,
+                rootLabel = "全部笔记",
+                onNavigateTo = { viewModel.openFolder(it) },
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+            if (visibleFolders.isEmpty() && notes.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .weight(1f),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("\uD83D\uDCDD", style = MaterialTheme.typography.displayLarge)
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = when {
+                            searchQuery.isNotBlank() -> "未找到匹配的笔记"
+                            currentFolderId != null -> "当前文件夹暂无笔记"
+                            else -> "还没有任何笔记"
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(visibleFolders, key = { "folder_${it.id}" }) { folder ->
+                        FolderRowCard(
+                            folder = folder,
+                            itemCount = folderCounts[folder.id] ?: 0,
+                            onClick = { viewModel.openFolder(folder.id) },
+                            onRename = { renameFolderTarget = folder },
+                            onDelete = { deleteFolderTarget = folder },
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
+                        )
+                    }
+                    items(notes, key = { "note_${it.id}" }) { note ->
+                        Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .clickable { navController.navigate(Routes.noteDetail(note.id)) },
+                            elevation = CardDefaults.cardElevation(1.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = note.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = dateFormat.format(Date(note.updatedAt)),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            IconButton(onClick = { deleteTarget = note }) {
-                                Icon(
-                                    imageVector = Icons.Filled.Delete,
-                                    contentDescription = "删除 ${note.title}",
-                                    tint = MaterialTheme.colorScheme.error
-                                )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = note.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = dateFormat.format(Date(note.updatedAt)),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(onClick = { moveNoteTarget = note }) {
+                                    Text("移动", style = MaterialTheme.typography.labelMedium)
+                                }
+                                IconButton(onClick = { deleteTarget = note }) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Delete,
+                                        contentDescription = "删除 ${note.title}",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showCreateFolderDialog) {
+        FolderNameDialog(
+            title = "新建文件夹",
+            confirmLabel = "创建",
+            onConfirm = { name ->
+                showCreateFolderDialog = false
+                viewModel.createFolder(name) { res ->
+                    scope.launch {
+                        snackbarHostState.showSnackbar(
+                            if (res.isSuccess) "已创建文件夹「$name」" else "创建失败：${res.exceptionOrNull()?.message}"
+                        )
+                    }
+                }
+            },
+            onDismiss = { showCreateFolderDialog = false }
+        )
+    }
+
+    renameFolderTarget?.let { folder ->
+        FolderNameDialog(
+            title = "重命名文件夹",
+            initialName = folder.name,
+            confirmLabel = "保存",
+            onConfirm = { newName ->
+                renameFolderTarget = null
+                viewModel.renameFolder(folder.id, newName) { res ->
+                    scope.launch {
+                        snackbarHostState.showSnackbar(
+                            if (res.isSuccess) "文件夹已重命名" else "重命名失败：${res.exceptionOrNull()?.message}"
+                        )
+                    }
+                }
+            },
+            onDismiss = { renameFolderTarget = null }
+        )
+    }
+
+    deleteFolderTarget?.let { folder ->
+        DeleteFolderDialog(
+            folderName = folder.name,
+            onConfirm = {
+                deleteFolderTarget = null
+                viewModel.deleteFolder(folder.id) {
+                    scope.launch { snackbarHostState.showSnackbar("已删除文件夹，内部笔记已移回上一级") }
+                }
+            },
+            onDismiss = { deleteFolderTarget = null }
+        )
+    }
+
+    moveNoteTarget?.let { target ->
+        MoveToFolderDialog(
+            itemTitle = target.title,
+            currentFolderId = target.folderId,
+            allFolders = allFolders,
+            onSelect = { destFolderId ->
+                moveNoteTarget = null
+                viewModel.moveNoteToFolder(target.id, destFolderId) {
+                    scope.launch { snackbarHostState.showSnackbar("已移动「${target.title}」") }
+                }
+            },
+            onDismiss = { moveNoteTarget = null }
+        )
     }
 
     deleteTarget?.let { note ->
@@ -327,6 +448,7 @@ fun NoteDetailScreen(
 fun NoteEditScreen(
     navController: NavHostController,
     noteId: Long,
+    initialFolderId: Long? = null,
     viewModel: NoteViewModel = viewModel()
 ) {
     val isEditMode = noteId > 0L
@@ -365,7 +487,7 @@ fun NoteEditScreen(
                                     navController.popBackStack()
                                 }
                             } else {
-                                viewModel.createNote(title, content) {
+                                viewModel.createNote(title, content, folderId = initialFolderId) {
                                     navController.popBackStack()
                                 }
                             }

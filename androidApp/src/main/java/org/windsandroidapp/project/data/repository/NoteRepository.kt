@@ -41,7 +41,7 @@ class NoteRepository(
     fun decryptContent(entity: NoteEntity): String =
         cryptoManager.decrypt(entity.contentEncrypted, entity.contentIv)
 
-    fun createNote(title: String, plaintextContent: String): Long {
+    fun createNote(title: String, plaintextContent: String, folderId: Long? = null): Long {
         val (iv, encrypted) = cryptoManager.encrypt(plaintextContent)
         val now = System.currentTimeMillis()
         val id = db.insertNote(
@@ -49,6 +49,7 @@ class NoteRepository(
                 title = title,
                 contentEncrypted = encrypted,
                 contentIv = iv,
+                folderId = folderId,
                 createdAt = now,
                 updatedAt = now
             )
@@ -68,6 +69,11 @@ class NoteRepository(
                 updatedAt = System.currentTimeMillis()
             )
         )
+        notifyChanged()
+    }
+
+    fun moveToFolder(id: Long, folderId: Long?) {
+        db.updateNoteFolder(id, folderId)
         notifyChanged()
     }
 

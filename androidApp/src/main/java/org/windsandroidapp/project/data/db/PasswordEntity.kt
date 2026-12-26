@@ -9,6 +9,7 @@ data class PasswordEntity(
     val website: String = "",
     val notesEncrypted: ByteArray? = null,
     val notesIv: ByteArray? = null,
+    val folderId: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 ) {
@@ -23,6 +24,7 @@ data class PasswordEntity(
             website == other.website &&
             notesEncrypted.contentEquals(other.notesEncrypted) &&
             notesIv.contentEquals(other.notesIv) &&
+            folderId == other.folderId &&
             createdAt == other.createdAt &&
             updatedAt == other.updatedAt
     }
@@ -36,6 +38,7 @@ data class PasswordEntity(
         result = 31 * result + website.hashCode()
         result = 31 * result + (notesEncrypted?.contentHashCode() ?: 0)
         result = 31 * result + (notesIv?.contentHashCode() ?: 0)
+        result = 31 * result + (folderId?.hashCode() ?: 0)
         result = 31 * result + createdAt.hashCode()
         result = 31 * result + updatedAt.hashCode()
         return result

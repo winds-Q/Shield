@@ -156,14 +156,42 @@ class ShieldDatabase private constructor(context: Context, passphrase: ByteArray
                 size_bytes INTEGER NOT NULL DEFAULT 0,
                 notes_encrypted BLOB,
                 notes_iv BLOB,
+                folder_id INTEGER,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             )
             """
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS folders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope TEXT NOT NULL,
+                parent_id INTEGER,
+                name_encrypted BLOB NOT NULL,
+                name_iv BLOB NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """
+        )
+        migrateFolderColumns()
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_logs_ts ON network_logs(timestamp)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_logs_pkg ON network_logs(package_name)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_vault_cat ON vault_files(category)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_folders_scope_parent ON folders(scope, parent_id)")
+    }
+
+    private fun migrateFolderColumns() {
+        for (table in listOf("passwords", "notes", "vault_files")) {
+            val cols = mutableSetOf<String>()
+            db.rawQuery("PRAGMA table_info($table)", null).use { c ->
+                while (c.moveToNext()) cols.add(c.getString(1))
+            }
+            if ("folder_id" !in cols) {
+                db.execSQL("ALTER TABLE $table ADD COLUMN folder_id INTEGER")
+            }
+        }
     }
 
     /**
@@ -227,6 +255,13 @@ class ShieldDatabase private constructor(context: Context, passphrase: ByteArray
 
     fun insertPassword(e: PasswordEntity): Long = db.insert("passwords", null, passwordValues(e))
     fun updatePassword(e: PasswordEntity) = db.update("passwords", passwordValues(e), "id = ?", arrayOf(e.id.toString()))
+    fun updatePasswordFolder(id: Long, folderId: Long?) {
+        val cv = ContentValues().apply {
+            if (folderId == null) putNull("folder_id") else put("folder_id", folderId)
+            put("updated_at", System.currentTimeMillis())
+        }
+        db.update("passwords", cv, "id = ?", arrayOf(id.toString()))
+    }
     fun deletePassword(id: Long) = db.delete("passwords", "id = ?", arrayOf(id.toString()))
 
     private fun passwordValues(e: PasswordEntity) = ContentValues().apply {
@@ -237,22 +272,28 @@ class ShieldDatabase private constructor(context: Context, passphrase: ByteArray
         put("website", e.website)
         put("notes_encrypted", e.notesEncrypted)
         put("notes_iv", e.notesIv)
+        if (e.folderId == null) putNull("folder_id") else put("folder_id", e.folderId)
         put("created_at", e.createdAt)
         put("updated_at", e.updatedAt)
     }
 
-    private fun readPassword(c: Cursor) = PasswordEntity(
-        id = c.getLong(0),
-        title = c.getString(1),
-        username = c.getString(2) ?: "",
-        passwordEncrypted = c.getBlob(3),
-        passwordIv = c.getBlob(4),
-        website = c.getString(5) ?: "",
-        notesEncrypted = c.getBlob(6),
-        notesIv = c.getBlob(7),
-        createdAt = c.getLong(8),
-        updatedAt = c.getLong(9)
-    )
+    private fun readPassword(c: Cursor): PasswordEntity {
+        val folderIdx = c.getColumnIndex("folder_id")
+        val folderId = if (folderIdx >= 0 && !c.isNull(folderIdx)) c.getLong(folderIdx) else null
+        return PasswordEntity(
+            id = c.getLong(c.getColumnIndexOrThrow("id")),
+            title = c.getString(c.getColumnIndexOrThrow("title")),
+            username = c.getString(c.getColumnIndexOrThrow("username")) ?: "",
+            passwordEncrypted = c.getBlob(c.getColumnIndexOrThrow("password_encrypted")),
+            passwordIv = c.getBlob(c.getColumnIndexOrThrow("password_iv")),
+            website = c.getString(c.getColumnIndexOrThrow("website")) ?: "",
+            notesEncrypted = c.getBlob(c.getColumnIndexOrThrow("notes_encrypted")),
+            notesIv = c.getBlob(c.getColumnIndexOrThrow("notes_iv")),
+            folderId = folderId,
+            createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
+            updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at"))
+        )
+    }
 
     // ==================== Notes ====================
 
@@ -282,24 +323,37 @@ class ShieldDatabase private constructor(context: Context, passphrase: ByteArray
 
     fun insertNote(e: NoteEntity): Long = db.insert("notes", null, noteValues(e))
     fun updateNote(e: NoteEntity) = db.update("notes", noteValues(e), "id = ?", arrayOf(e.id.toString()))
+    fun updateNoteFolder(id: Long, folderId: Long?) {
+        val cv = ContentValues().apply {
+            if (folderId == null) putNull("folder_id") else put("folder_id", folderId)
+            put("updated_at", System.currentTimeMillis())
+        }
+        db.update("notes", cv, "id = ?", arrayOf(id.toString()))
+    }
     fun deleteNote(id: Long) = db.delete("notes", "id = ?", arrayOf(id.toString()))
 
     private fun noteValues(e: NoteEntity) = ContentValues().apply {
         put("title", e.title)
         put("content_encrypted", e.contentEncrypted)
         put("content_iv", e.contentIv)
+        if (e.folderId == null) putNull("folder_id") else put("folder_id", e.folderId)
         put("created_at", e.createdAt)
         put("updated_at", e.updatedAt)
     }
 
-    private fun readNote(c: Cursor) = NoteEntity(
-        id = c.getLong(0),
-        title = c.getString(1),
-        contentEncrypted = c.getBlob(2),
-        contentIv = c.getBlob(3),
-        createdAt = c.getLong(4),
-        updatedAt = c.getLong(5)
-    )
+    private fun readNote(c: Cursor): NoteEntity {
+        val folderIdx = c.getColumnIndex("folder_id")
+        val folderId = if (folderIdx >= 0 && !c.isNull(folderIdx)) c.getLong(folderIdx) else null
+        return NoteEntity(
+            id = c.getLong(c.getColumnIndexOrThrow("id")),
+            title = c.getString(c.getColumnIndexOrThrow("title")),
+            contentEncrypted = c.getBlob(c.getColumnIndexOrThrow("content_encrypted")),
+            contentIv = c.getBlob(c.getColumnIndexOrThrow("content_iv")),
+            folderId = folderId,
+            createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
+            updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at"))
+        )
+    }
 
     // ==================== Vault Files ====================
 
@@ -323,6 +377,14 @@ class ShieldDatabase private constructor(context: Context, passphrase: ByteArray
     fun updateVaultFile(e: VaultFileEntity): Int =
         db.update("vault_files", vaultFileValues(e), "id = ?", arrayOf(e.id.toString()))
 
+    fun updateVaultFileFolder(id: Long, folderId: Long?) {
+        val cv = ContentValues().apply {
+            if (folderId == null) putNull("folder_id") else put("folder_id", folderId)
+            put("updated_at", System.currentTimeMillis())
+        }
+        db.update("vault_files", cv, "id = ?", arrayOf(id.toString()))
+    }
+
     fun deleteVaultFile(id: Long): Int = db.delete("vault_files", "id = ?", arrayOf(id.toString()))
 
     private fun vaultFileValues(e: VaultFileEntity) = ContentValues().apply {
@@ -334,22 +396,103 @@ class ShieldDatabase private constructor(context: Context, passphrase: ByteArray
         put("size_bytes", e.sizeBytes)
         put("notes_encrypted", e.notesEncrypted)
         put("notes_iv", e.notesIv)
+        if (e.folderId == null) putNull("folder_id") else put("folder_id", e.folderId)
         put("created_at", e.createdAt)
         put("updated_at", e.updatedAt)
     }
 
-    private fun readVaultFile(c: Cursor) = VaultFileEntity(
+    private fun readVaultFile(c: Cursor): VaultFileEntity {
+        val folderIdx = c.getColumnIndex("folder_id")
+        val folderId = if (folderIdx >= 0 && !c.isNull(folderIdx)) c.getLong(folderIdx) else null
+        return VaultFileEntity(
+            id = c.getLong(c.getColumnIndexOrThrow("id")),
+            storageName = c.getString(c.getColumnIndexOrThrow("storage_name")),
+            nameEncrypted = c.getBlob(c.getColumnIndexOrThrow("name_encrypted")),
+            nameIv = c.getBlob(c.getColumnIndexOrThrow("name_iv")),
+            mimeType = c.getString(c.getColumnIndexOrThrow("mime_type")) ?: "application/octet-stream",
+            category = c.getString(c.getColumnIndexOrThrow("category")) ?: "OTHER",
+            sizeBytes = c.getLong(c.getColumnIndexOrThrow("size_bytes")),
+            notesEncrypted = c.getBlob(c.getColumnIndexOrThrow("notes_encrypted")),
+            notesIv = c.getBlob(c.getColumnIndexOrThrow("notes_iv")),
+            folderId = folderId,
+            createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
+            updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at"))
+        )
+    }
+
+    // ==================== Folders ====================
+
+    fun getFoldersByScope(scope: String): List<FolderEntity> {
+        val list = mutableListOf<FolderEntity>()
+        db.rawQuery(
+            "SELECT id, scope, parent_id, name_encrypted, name_iv, created_at, updated_at FROM folders WHERE scope = ? ORDER BY created_at ASC",
+            arrayOf(scope)
+        ).use { c ->
+            while (c.moveToNext()) list.add(readFolder(c))
+        }
+        return list
+    }
+
+    fun getFolderById(id: Long): FolderEntity? {
+        db.rawQuery(
+            "SELECT id, scope, parent_id, name_encrypted, name_iv, created_at, updated_at FROM folders WHERE id = ?",
+            arrayOf(id.toString())
+        ).use { c ->
+            if (c.moveToFirst()) return readFolder(c)
+        }
+        return null
+    }
+
+    fun insertFolder(e: FolderEntity): Long = db.insert("folders", null, folderValues(e))
+
+    fun updateFolder(e: FolderEntity): Int =
+        db.update("folders", folderValues(e), "id = ?", arrayOf(e.id.toString()))
+
+    fun deleteFolderAndReparentChildren(id: Long) {
+        val target = getFolderById(id) ?: return
+        db.beginTransaction()
+        try {
+            val parentVal = ContentValues().apply {
+                if (target.parentId == null) putNull("parent_id") else put("parent_id", target.parentId)
+            }
+            db.update("folders", parentVal, "parent_id = ?", arrayOf(id.toString()))
+
+            val itemTable = when (target.scope) {
+                "PASSWORD" -> "passwords"
+                "NOTE" -> "notes"
+                "VAULT" -> "vault_files"
+                else -> null
+            }
+            if (itemTable != null) {
+                val itemVal = ContentValues().apply {
+                    if (target.parentId == null) putNull("folder_id") else put("folder_id", target.parentId)
+                }
+                db.update(itemTable, itemVal, "folder_id = ?", arrayOf(id.toString()))
+            }
+            db.delete("folders", "id = ?", arrayOf(id.toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun folderValues(e: FolderEntity) = ContentValues().apply {
+        put("scope", e.scope)
+        if (e.parentId == null) putNull("parent_id") else put("parent_id", e.parentId)
+        put("name_encrypted", e.nameEncrypted)
+        put("name_iv", e.nameIv)
+        put("created_at", e.createdAt)
+        put("updated_at", e.updatedAt)
+    }
+
+    private fun readFolder(c: Cursor) = FolderEntity(
         id = c.getLong(0),
-        storageName = c.getString(1),
-        nameEncrypted = c.getBlob(2),
-        nameIv = c.getBlob(3),
-        mimeType = c.getString(4) ?: "application/octet-stream",
-        category = c.getString(5) ?: "OTHER",
-        sizeBytes = c.getLong(6),
-        notesEncrypted = c.getBlob(7),
-        notesIv = c.getBlob(8),
-        createdAt = c.getLong(9),
-        updatedAt = c.getLong(10)
+        scope = c.getString(1),
+        parentId = if (c.isNull(2)) null else c.getLong(2),
+        nameEncrypted = c.getBlob(3),
+        nameIv = c.getBlob(4),
+        createdAt = c.getLong(5),
+        updatedAt = c.getLong(6)
     )
 
     // ==================== App Config ====================

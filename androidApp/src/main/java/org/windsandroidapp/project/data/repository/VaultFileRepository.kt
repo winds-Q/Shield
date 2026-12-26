@@ -127,7 +127,7 @@ class VaultFileRepository(
         )
     }
 
-    fun importFile(uri: Uri, notes: String? = null): VaultFileItem {
+    fun importFile(uri: Uri, notes: String? = null, folderId: Long? = null): VaultFileItem {
         val resolver = appContext.contentResolver
         var fileName = "file_${System.currentTimeMillis()}"
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
@@ -167,6 +167,7 @@ class VaultFileRepository(
             sizeBytes = plainSize,
             notesEncrypted = notePair?.second,
             notesIv = notePair?.first,
+            folderId = folderId,
             createdAt = now,
             updatedAt = now
         )
@@ -285,6 +286,11 @@ class VaultFileRepository(
                 VaultStreamCrypto.decryptStream(vaultKeyBytes, bis, bos)
             }
         }
+    }
+
+    fun moveToFolder(id: Long, folderId: Long?) {
+        db.updateVaultFileFolder(id, folderId)
+        notifyChanged()
     }
 
     fun deleteItem(item: VaultFileItem) {

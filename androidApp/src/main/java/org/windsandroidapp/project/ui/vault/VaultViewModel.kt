@@ -20,6 +20,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.windsandroidapp.project.ShieldApp
+import org.windsandroidapp.project.data.repository.FolderItem
+import org.windsandroidapp.project.data.repository.FolderScope
+import org.windsandroidapp.project.data.repository.FolderTreeHelper
 import org.windsandroidapp.project.data.repository.VaultCategory
 import org.windsandroidapp.project.data.repository.VaultFileItem
 import org.windsandroidapp.project.data.repository.VaultFileRepository
@@ -38,6 +41,12 @@ sealed class VaultPreviewContent {
 
 data class VaultUiState(
     val items: List<VaultFileItem> = emptyList(),
+    val allFolders: List<FolderItem> = emptyList(),
+    val visibleFolders: List<FolderItem> = emptyList(),
+    val currentFolderId: Long? = null,
+    val breadcrumbs: List<FolderItem> = emptyList(),
+    val folderCounts: Map<Long, Int> = emptyMap(),
+    val folderPaths: Map<Long, String> = emptyMap(),
     val selectedCategory: VaultCategory = VaultCategory.ALL,
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
@@ -54,12 +63,15 @@ data class VaultUiState(
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application
-    private val repository = ShieldApp.from(application).vaultFileRepository
+    private val container = ShieldApp.from(application)
+    private val repository = container.vaultFileRepository
+    private val folderRepository = container.folderRepository
 
     private val _state = MutableStateFlow(VaultUiState())
     val state: StateFlow<VaultUiState> = _state.asStateFlow()
 
     private var allItems: List<VaultFileItem> = emptyList()
+    private var allFoldersCache: List<FolderItem> = emptyList()
     private var pdfPfd: ParcelFileDescriptor? = null
     private var pdfRenderer: PdfRenderer? = null
 
@@ -69,6 +81,22 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             repository.version.collect {
                 reloadItems()
             }
+        }
+        viewModelScope.launch {
+            folderRepository.version.collect {
+                reloadFolders()
+            }
+        }
+    }
+
+    private fun reloadFolders() {
+        viewModelScope.launch(Dispatchers.IO) {
+            allFoldersCache = folderRepository.getFolders(FolderScope.VAULT)
+            val cur = _state.value.currentFolderId
+            if (cur != null && allFoldersCache.none { it.id == cur }) {
+                _state.value = _state.value.copy(currentFolderId = null)
+            }
+            applyFilter()
         }
     }
 
@@ -102,22 +130,110 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     private fun applyFilter() {
         val current = _state.value
         val q = current.searchQuery.trim()
+        val curFolder = current.currentFolderId
+        val folders = allFoldersCache
+
+        val breadcrumbs = FolderTreeHelper.buildBreadcrumbs(folders, curFolder)
+        val visibleFolders = if (q.isEmpty() && current.selectedCategory == VaultCategory.ALL) {
+            folders.filter { it.parentId == curFolder }.sortedBy { it.name.lowercase() }
+        } else {
+            emptyList()
+        }
+
+        val counts = mutableMapOf<Long, Int>()
+        for (f in folders) {
+            val childFolders = folders.count { it.parentId == f.id }
+            val childItems = allItems.count { it.entity.folderId == f.id }
+            counts[f.id] = childFolders + childItems
+        }
+
+        val subtreeIds = if (curFolder != null && current.selectedCategory != VaultCategory.ALL && q.isEmpty()) {
+            FolderTreeHelper.collectSubtreeIds(folders, curFolder)
+        } else {
+            null
+        }
+
         val filtered = allItems.filter { item ->
+            val folderOk = when {
+                q.isNotEmpty() -> true
+                current.selectedCategory != VaultCategory.ALL -> {
+                    // Category chip filters across the entire vault at root,
+                    // or across the current folder + all subfolders when inside a folder.
+                    curFolder == null || (item.entity.folderId != null && item.entity.folderId in subtreeIds!!)
+                }
+                else -> item.entity.folderId == curFolder
+            }
             val catOk = current.selectedCategory == VaultCategory.ALL || item.category == current.selectedCategory
             val queryOk = q.isEmpty() ||
                 item.displayName.contains(q, ignoreCase = true) ||
                 (item.notes?.contains(q, ignoreCase = true) == true)
-            catOk && queryOk
+            folderOk && catOk && queryOk
         }
         val activeUpdated = current.activeItem?.let { active ->
             allItems.firstOrNull { it.entity.id == active.entity.id }
         }
         _state.value = current.copy(
             items = filtered,
+            allFolders = folders,
+            visibleFolders = visibleFolders,
+            breadcrumbs = breadcrumbs,
+            folderCounts = counts,
+            folderPaths = FolderTreeHelper.buildPathMap(folders),
             totalCount = allItems.size,
             totalSizeBytes = allItems.sumOf { it.entity.sizeBytes },
             activeItem = activeUpdated ?: current.activeItem
         )
+    }
+
+    fun openFolder(folderId: Long?) {
+        _state.value = _state.value.copy(currentFolderId = folderId)
+        applyFilter()
+    }
+
+    fun navigateUpFolder(): Boolean {
+        val cur = _state.value.currentFolderId ?: return false
+        val parent = allFoldersCache.firstOrNull { it.id == cur }?.parentId
+        openFolder(parent)
+        return true
+    }
+
+    fun createFolder(name: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                folderRepository.createFolder(FolderScope.VAULT, name, _state.value.currentFolderId)
+            }.onSuccess {
+                _state.value = _state.value.copy(message = "已创建文件夹「${it.name}」")
+            }.onFailure {
+                _state.value = _state.value.copy(message = "创建失败：${it.message}")
+            }
+        }
+    }
+
+    fun renameFolder(id: Long, newName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { folderRepository.renameFolder(id, newName) }
+                .onSuccess { _state.value = _state.value.copy(message = "文件夹已重命名") }
+                .onFailure { _state.value = _state.value.copy(message = "重命名失败：${it.message}") }
+        }
+    }
+
+    fun deleteFolder(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val parent = allFoldersCache.firstOrNull { it.id == id }?.parentId
+            folderRepository.deleteFolder(id)
+            if (_state.value.currentFolderId == id) {
+                _state.value = _state.value.copy(currentFolderId = parent)
+            }
+            repository.notifyChanged()
+            _state.value = _state.value.copy(message = "已删除文件夹，内部文件已移至上一级")
+        }
+    }
+
+    fun moveItemToFolder(itemId: Long, folderId: Long?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.moveToFolder(itemId, folderId)
+            _state.value = _state.value.copy(message = "已移动文件")
+        }
     }
 
     fun selectCategory(category: VaultCategory) {
@@ -144,6 +260,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     fun importFiles(uris: List<Uri>) {
         if (uris.isEmpty() || _state.value.isBusy) return
+        val targetFolderId = _state.value.currentFolderId
         viewModelScope.launch {
             _state.value = _state.value.copy(isBusy = true, busyText = "正在加密导入 ${uris.size} 个文件…")
             var ok = 0
@@ -152,7 +269,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 uris.forEachIndexed { idx, uri ->
                     _state.value = _state.value.copy(busyText = "正在加密第 ${idx + 1} / ${uris.size} 个文件…")
                     try {
-                        repository.importFile(uri)
+                        repository.importFile(uri, folderId = targetFolderId)
                         ok++
                     } catch (e: Exception) {
                         Log.e("VaultViewModel", "Failed to import $uri", e)

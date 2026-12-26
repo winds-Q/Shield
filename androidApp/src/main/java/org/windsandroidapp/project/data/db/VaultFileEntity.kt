@@ -10,6 +10,7 @@ data class VaultFileEntity(
     val sizeBytes: Long = 0L,
     val notesEncrypted: ByteArray? = null,
     val notesIv: ByteArray? = null,
+    val folderId: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 ) {
@@ -25,6 +26,7 @@ data class VaultFileEntity(
             sizeBytes == other.sizeBytes &&
             notesEncrypted.contentEquals(other.notesEncrypted) &&
             notesIv.contentEquals(other.notesIv) &&
+            folderId == other.folderId &&
             createdAt == other.createdAt &&
             updatedAt == other.updatedAt
     }
@@ -39,6 +41,7 @@ data class VaultFileEntity(
         result = 31 * result + sizeBytes.hashCode()
         result = 31 * result + (notesEncrypted?.contentHashCode() ?: 0)
         result = 31 * result + (notesIv?.contentHashCode() ?: 0)
+        result = 31 * result + (folderId?.hashCode() ?: 0)
         result = 31 * result + createdAt.hashCode()
         result = 31 * result + updatedAt.hashCode()
         return result

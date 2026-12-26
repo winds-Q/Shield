@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.VideoView
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -87,8 +88,14 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.delay
+import org.windsandroidapp.project.data.repository.FolderItem
 import org.windsandroidapp.project.data.repository.VaultCategory
 import org.windsandroidapp.project.data.repository.VaultFileItem
+import org.windsandroidapp.project.ui.common.DeleteFolderDialog
+import org.windsandroidapp.project.ui.common.FolderBreadcrumbBar
+import org.windsandroidapp.project.ui.common.FolderNameDialog
+import org.windsandroidapp.project.ui.common.FolderRowCard
+import org.windsandroidapp.project.ui.common.MoveToFolderDialog
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -107,6 +114,14 @@ fun VaultScreen(
     var deleteTarget by remember { mutableStateOf<VaultFileItem?>(null) }
     var editTarget by remember { mutableStateOf<VaultFileItem?>(null) }
     var pendingExportItem by remember { mutableStateOf<VaultFileItem?>(null) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var renameFolderTarget by remember { mutableStateOf<FolderItem?>(null) }
+    var deleteFolderTarget by remember { mutableStateOf<FolderItem?>(null) }
+    var moveItemTarget by remember { mutableStateOf<VaultFileItem?>(null) }
+
+    BackHandler(enabled = state.currentFolderId != null && !state.isSearchActive && state.activeItem == null) {
+        viewModel.navigateUpFolder()
+    }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -155,13 +170,20 @@ fun VaultScreen(
                 )
             } else {
                 TopAppBar(
-                    title = { Text("加密文件保险箱") },
+                    title = { Text(state.breadcrumbs.lastOrNull()?.name ?: "加密文件保险箱") },
                     navigationIcon = {
-                        IconButton(onClick = { navController.popBackStack() }) {
+                        IconButton(onClick = {
+                            if (!viewModel.navigateUpFolder()) {
+                                navController.popBackStack()
+                            }
+                        }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                         }
                     },
                     actions = {
+                        TextButton(onClick = { showCreateFolderDialog = true }) {
+                            Text("+文件夹")
+                        }
                         IconButton(onClick = { viewModel.setSearchActive(true) }) {
                             Icon(Icons.Filled.Search, contentDescription = "搜索加密文件")
                         }
@@ -236,7 +258,14 @@ fun VaultScreen(
 
             Spacer(Modifier.height(8.dp))
 
-            if (state.items.isEmpty()) {
+            FolderBreadcrumbBar(
+                breadcrumbs = state.breadcrumbs,
+                rootLabel = "全部文件",
+                onNavigateTo = { viewModel.openFolder(it) },
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+
+            if (state.visibleFolders.isEmpty() && state.items.isEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -247,14 +276,18 @@ fun VaultScreen(
                     Text("\uD83D\uDDC4\uFE0F", style = MaterialTheme.typography.displayLarge)
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = if (state.totalCount == 0) "还没有存入任何私密文件" else "当前筛选下没有匹配文件",
+                        text = when {
+                            state.totalCount == 0 && state.allFolders.isEmpty() -> "还没有存入任何私密文件"
+                            state.currentFolderId != null -> "当前文件夹暂无匹配文件"
+                            else -> "当前筛选下没有匹配文件"
+                        },
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (state.totalCount == 0) {
+                    if (state.totalCount == 0 && state.currentFolderId == null) {
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "点击右下角 + 导入证件照、合同、PDF 或任意文件",
+                            text = "点击右下角 + 导入文件，或右上角新建文件夹分类管理",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -265,11 +298,26 @@ fun VaultScreen(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(state.items, key = { it.entity.id }) { item ->
+                    items(state.visibleFolders, key = { "folder_${it.id}" }) { folder ->
+                        FolderRowCard(
+                            folder = folder,
+                            itemCount = state.folderCounts[folder.id] ?: 0,
+                            onClick = { viewModel.openFolder(folder.id) },
+                            onRename = { renameFolderTarget = folder },
+                            onDelete = { deleteFolderTarget = folder }
+                        )
+                    }
+                    val showFolderTag = state.selectedCategory != VaultCategory.ALL || state.searchQuery.isNotBlank()
+                    items(state.items, key = { "file_${it.entity.id}" }) { item ->
+                        val folderPath = if (showFolderTag) {
+                            item.entity.folderId?.let { state.folderPaths[it] }
+                        } else null
                         VaultFileCard(
                             item = item,
                             thumbnail = state.videoThumbnails[item.entity.id],
+                            folderPath = folderPath,
                             onClick = { viewModel.openItem(item) },
+                            onMove = { moveItemTarget = item },
                             onDelete = { deleteTarget = item }
                         )
                     }
@@ -338,13 +386,64 @@ fun VaultScreen(
             onDismiss = { editTarget = null }
         )
     }
+
+    if (showCreateFolderDialog) {
+        FolderNameDialog(
+            title = "新建文件夹",
+            confirmLabel = "创建",
+            onConfirm = { name ->
+                showCreateFolderDialog = false
+                viewModel.createFolder(name)
+            },
+            onDismiss = { showCreateFolderDialog = false }
+        )
+    }
+
+    renameFolderTarget?.let { folder ->
+        FolderNameDialog(
+            title = "重命名文件夹",
+            initialName = folder.name,
+            confirmLabel = "保存",
+            onConfirm = { newName ->
+                renameFolderTarget = null
+                viewModel.renameFolder(folder.id, newName)
+            },
+            onDismiss = { renameFolderTarget = null }
+        )
+    }
+
+    deleteFolderTarget?.let { folder ->
+        DeleteFolderDialog(
+            folderName = folder.name,
+            onConfirm = {
+                deleteFolderTarget = null
+                viewModel.deleteFolder(folder.id)
+            },
+            onDismiss = { deleteFolderTarget = null }
+        )
+    }
+
+    moveItemTarget?.let { target ->
+        MoveToFolderDialog(
+            itemTitle = target.displayName,
+            currentFolderId = target.entity.folderId,
+            allFolders = state.allFolders,
+            onSelect = { destFolderId ->
+                moveItemTarget = null
+                viewModel.moveItemToFolder(target.entity.id, destFolderId)
+            },
+            onDismiss = { moveItemTarget = null }
+        )
+    }
 }
 
 @Composable
 private fun VaultFileCard(
     item: VaultFileItem,
     thumbnail: Bitmap?,
+    folderPath: String? = null,
     onClick: () -> Unit,
+    onMove: () -> Unit,
     onDelete: () -> Unit
 ) {
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
@@ -408,6 +507,15 @@ private fun VaultFileCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (!folderPath.isNullOrBlank()) {
+                    Text(
+                        text = "\uD83D\uDCC1 $folderPath",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (!item.notes.isNullOrBlank()) {
                     Text(
                         text = item.notes,
@@ -417,6 +525,9 @@ private fun VaultFileCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+            TextButton(onClick = onMove) {
+                Text("移动", style = MaterialTheme.typography.labelMedium)
             }
             IconButton(onClick = onDelete) {
                 Icon(
